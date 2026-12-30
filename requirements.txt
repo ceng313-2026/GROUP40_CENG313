@@ -6,3 +6,5 @@ ipykernel
 kagglehub
 
 scipy
+tifffile
+imagecodecs

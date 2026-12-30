@@ -1,3 +1,4 @@
+
 from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
@@ -88,3 +89,18 @@ def evaluate_micro_f1(Y_true: np.ndarray, prob_matrix: np.ndarray, threshold: fl
         "micro_precision": float(precision),
         "micro_recall": float(recall),
     }
+
+
+# Assignment 2
+def samples_f1(Y_true, selected):
+    """Competition metric: F1 of each survey's species set, averaged over surveys."""
+    scores = []
+    for i, pred in enumerate(selected):
+        true = Y_true.indices[Y_true.indptr[i]:Y_true.indptr[i + 1]]
+        hits = np.intersect1d(true, pred).size
+        scores.append(2 * hits / max(len(true) + len(pred), 1))
+    return float(np.mean(scores))
+
+
+def to_lines(selected, species):
+    return [" ".join(map(str, species[idx])) for idx in selected]

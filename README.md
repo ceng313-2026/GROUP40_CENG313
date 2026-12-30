@@ -31,4 +31,4 @@ Run `assignment1_eda_baseline.ipynb` (EDA and baseline) or `assignment2_solution
 ## Scores (samples-averaged F1)
 | Model | Validation (spatial hold-out) | Kaggle public | Kaggle private |
 |---|---|---|---|
-| Assignment 2 ensemble | TODO | TODO | TODO |
+| Assignment 2 ensemble | 0.316 | TODO | TODO |

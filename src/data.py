@@ -1,3 +1,7 @@
+from concurrent.futures import ThreadPoolExecutor
+from scipy import sparse
+from sklearn.model_selection import GroupShuffleSplit
+from sklearn.preprocessing import StandardScaler
 from pathlib import Path
 import numpy as np
 import pandas as pd
@@ -106,3 +110,94 @@ def build_datasets(
 
     X_train, X_test = _prepare_features(train_merged, test_merged, drop_cols=[key, target])
     return X_train, Y_train, candidate_species, X_test, test_ids
+
+
+# Assignment 2
+def load_surveys(train_meta=TRAIN_META_PATH, test_meta=TEST_META_PATH,
+                 train_env=TRAIN_ENV_FILES, test_env=TEST_ENV_FILES):
+    """One row per survey, plus a sparse (survey x species) presence matrix."""
+    pa = pd.read_csv(train_meta).dropna(subset=["speciesId"])
+    pa["speciesId"] = pa["speciesId"].astype(int)
+
+    base = pa.drop(columns="speciesId").drop_duplicates("surveyId").reset_index(drop=True)
+    train = merge_env_tables(base, train_env)
+    test = merge_env_tables(pd.read_csv(test_meta).drop_duplicates("surveyId"), test_env)
+
+    # Columns of Y are ordered from the most to the least frequent species.
+    species = pa["speciesId"].value_counts().index.to_numpy()
+    rows = pd.Index(train["surveyId"]).get_indexer(pa["surveyId"])
+    cols = pd.Index(species).get_indexer(pa["speciesId"])
+    Y = sparse.csr_matrix((np.ones(len(pa), np.float32), (rows, cols)),
+                          shape=(len(train), len(species)))
+    Y.data[:] = 1.0  # repeated (survey, species) rows count once
+    return train, test, Y, species
+
+
+def make_features(train, test):
+    """Numeric columns plus one-hot region and country, as two aligned frames."""
+    both = pd.concat([train, test], ignore_index=True)
+    both = both.drop(columns=["surveyId", "speciesId"], errors="ignore")
+    cats = [c for c in ("region", "country") if c in both.columns]
+    both = pd.get_dummies(both, columns=cats, dtype=np.float32)
+    both = both.select_dtypes("number").replace([np.inf, -np.inf], np.nan).astype(np.float32)
+    n = len(train)
+    return both.iloc[:n].reset_index(drop=True), both.iloc[n:].reset_index(drop=True)
+
+
+def scale(X_fit, X_other):
+    """Impute and standardise using statistics of the fitting rows only."""
+    med = X_fit.median().fillna(0)
+    scaler = StandardScaler().fit(X_fit.fillna(med))
+
+    def apply(X):
+        return np.clip(scaler.transform(X.fillna(med)), -5, 5).astype(np.float32)
+
+    return apply(X_fit), apply(X_other)
+
+
+def coords(meta):
+    """Latitude/longitude in roughly equal-distance units."""
+    lat = meta["lat"].to_numpy(float)
+    lon = meta["lon"].to_numpy(float)
+    return np.nan_to_num(np.column_stack([lat, lon * np.cos(np.radians(lat))]))
+
+
+def spatial_split(meta, test_size=0.2, cell=0.25, seed=42):
+    """Hold out whole map cells, so validation plots are not next to training plots."""
+    cells = (np.floor(meta["lat"].fillna(0) / cell).astype(int).astype(str) + "_"
+             + np.floor(meta["lon"].fillna(0) / cell).astype(int).astype(str))
+    splitter = GroupShuffleSplit(n_splits=1, test_size=test_size, random_state=seed)
+    return next(splitter.split(meta, groups=cells))
+
+
+# Satellite patch features: one <surveyId>.tif(f) per survey, bands red, green, blue, NIR
+NAMES = [f"img_{band}_{stat}" for band in ("red", "green", "blue", "nir", "ndvi")
+         for stat in ("mean", "std")]
+
+
+def patch_stats(path):
+    """Mean and standard deviation of each band and of NDVI for one patch."""
+    if path is None:
+        return np.full(len(NAMES), np.nan, np.float32)
+    import tifffile  # only needed for the image features
+
+    img = tifffile.imread(path).astype(np.float32)
+    if img.shape[0] != 4:  # (height, width, bands) -> (bands, height, width)
+        img = np.moveaxis(img, -1, 0)
+    red, nir = img[0], img[3]
+    ndvi = (nir - red) / (nir + red + 1e-6)
+    layers = [*img[:4], ndvi]
+    return np.array([f(x) for x in layers for f in (np.mean, np.std)], np.float32)
+
+
+def add_image_features(X, survey_ids, folder, workers=8):
+    """Return X with the image columns added; surveys without a patch get NaN."""
+    files = {p.stem: p for p in Path(folder).rglob("*.tif*")}
+    paths = [files.get(str(int(s))) for s in survey_ids]
+    found = sum(p is not None for p in paths)
+    print(f"patches found: {found} of {len(paths)}")
+    if not found:
+        raise FileNotFoundError(f"no patches matching the survey ids under {folder}")
+    with ThreadPoolExecutor(workers) as pool:
+        stats = np.vstack(list(pool.map(patch_stats, paths)))
+    return pd.concat([X.reset_index(drop=True), pd.DataFrame(stats, columns=NAMES)], axis=1)
